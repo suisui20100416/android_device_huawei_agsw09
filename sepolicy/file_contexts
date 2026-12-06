@@ -1,0 +1,5 @@
+# AGS-W09 device sepolicy file contexts
+# 华为 hwlog 异常/事件节点（kworker 写入；sysfs 节点用 genfs_contexts）
+/dev/hwlog_.*                               u:object_r:hwlog_device:s0
+# /persist 块设备（QCOM msm8937 file_contexts 未定义此分区）
+/dev/block/platform/soc/7824900\.sdhci/by-name/persist u:object_r:persist_block_device:s0

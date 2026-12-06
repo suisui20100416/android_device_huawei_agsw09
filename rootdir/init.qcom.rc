@@ -1,0 +1,317 @@
+# AGS-W09 适配的 QCOM init 配置（挂载 / USB / 显示 / WiFi / 蓝牙 / 传感器 /
+# 相机 / TEE）。本文件是 /init.rc 唯一 import 的设备 rc（init.${ro.hardware}.rc）；
+# 官方完整 init.huawei.*/init.target 链未被加载，已从设备树移除。
+on early-init
+    write /proc/sys/kernel/print-fatal-signals 1
+
+# WCNSS 子系统崩溃默认 restart_level=SYSTEM（subsystem_restart 直接 panic
+# 重启整机）。WiFi 固件任何异常都会拖垮系统启动（实测首次开机 dex2oat 期间
+# WCNSS watchdog 超时 → panic，形成整机重启循环）。降为 RELATED：只重启
+# WCNSS 子系统，不 panic 整机。
+on init
+    write /sys/devices/soc/a21b000.qcom,pronto/subsys2/restart_level RELATED
+    # 官方 EMUI 在 /data/property 残留 persist.radio.multisim.config=dsds，
+    # 使 TelephonyManager 误判设备为双卡（isMultiSimEnabled→getSimCount()=2），
+    # 设置里出现 "SIM cards" 磁贴、创建 2 个 Phone。本机是 WiFi-only 平板
+    # （无 SIM 槽），强制 none（TelephonyManager 视为 UNKNOWN，getSimCount()=1）。
+    # init 设置 persist 属性会同步覆盖 /data/property 中的残留值。
+    setprop persist.radio.multisim.config none
+    # 华为 HAL 的 persist.camera.debug 实际是快照处理标志覆盖（不是日志
+    # 等级）：HAL 的 PostProcessCore::identifySnapshotFlag 读取该属性，
+    # 值为 -1 时走自动判断（华为后处理 Davinci 正常执行），其他值会直接
+    # 覆盖 mSnapshotFlag。Camera2（HAL1 shim）拍照需要自动判断，否则
+    # mSnapshotFlag=0 跳过华为后处理，JPEG 回调永不返回（拍照超时）。
+    setprop persist.camera.debug -1
+
+on fs
+    mount_all /fstab.qcom
+    # 华为 2019 camera daemon（mm-qcamera-daemon）硬编码从
+    # /system/vendor/lib[/lib64] 的路径加载 camera sensor 驱动库与
+    # chromatix 调优库（如 libmmcamera_s5k5e8_holitech_8579m_pad.so、
+    # libchromatix_*.so）。官方系统的 /system/vendor 是指向 /vendor 的
+    # symlink；CM 因 BoardConfig 的 TARGET_COPY_OUT_VENDOR := system/vendor
+    # 生成的是真实目录（只含 CM 自己的库），官方 vendor 分区里的相机库
+    # 在该路径不可见 → load_chromatix 失败 → module_sensor_init failed →
+    # mct dimension 表为空（"Publishing 0 ranges"）→ HAL1 的
+    # QCameraParameters::initDefaultParameters 读越界 SIGSEGV。
+    # 用 bind mount 把官方 vendor 的 lib/lib64 覆盖到 /system/vendor，
+    # 恢复与官方系统等价的可访问性（system 只读不影响 bind 目标）。
+    mount none /vendor/lib /system/vendor/lib bind
+    mount none /vendor/lib64 /system/vendor/lib64 bind
+    # 固件分区（modem 分区 vfat）：QSEE 从这里加载 keymaster/gatekeeper 等 TZ app，
+    # WCNSS（/firmware/image/wcnss.*）也从这里加载。不挂载时 keystore 卡在
+    # keymaster 初始化睡眠，system_server 因 IKeystoreService 为 null 崩溃。
+    # 参数同官方 init.target.rc，去掉 context=（CM sepolicy 无 firmware_file 类型，
+    # security_context_to_sid 失败会拒绝 mount）。
+    mkdir /firmware 0771 system system
+    mount vfat /dev/block/bootdevice/by-name/modem /firmware ro shortname=lower,uid=1000,gid=1000,dmask=227,fmask=337
+    # ADSP（q6 DSP：音频渲染 + 传感器 SMGR 都依赖）在 early-boot 阶段
+    # 启动（见下）。ADSP 启动后需通过 QSEE 完成 IRSC（IPC Security Conf）
+    # 握手；若 irsc_util 未运行，QMI 客户端会在 wait_for_irsc_completion
+    # 永久等待（系统卡死），因此 qseecomd/irsc_util 服务必须同时启用。
+    # SLPI 不启动：本机传感器走 ADSP SMGR，无 SLPI 需求。
+    # write /sys/kernel/boot_slpi/boot 1
+    # QSEE 守护进程工作目录（官方 init.qcom.rc）
+    mkdir /data/misc/qsee 0770 system system
+    # adb 使用 functionfs：本内核 android_usb 的 adb function 为 ffs-backed，
+    # 未挂载 functionfs 时 adb 描述符为空，主机无法连接（TWRP 同配置）
+    mkdir /dev/usb-ffs 0770 shell shell
+    mkdir /dev/usb-ffs/adb 0770 shell shell
+    mount functionfs adb /dev/usb-ffs/adb uid=2000,gid=2000
+    write /sys/class/android_usb/android0/f_ffs/aliases adb
+    write /sys/class/android_usb/android0/iManufacturer ${ro.product.manufacturer}
+    write /sys/class/android_usb/android0/iProduct ${ro.product.model}
+    # USB 序列号：adb devices 显示的序列号来自 USB iSerial 描述符，而
+    # 内核 android_usb 的 serial_string 默认是占位值 "0123456789ABCDEF"
+    # （drivers/usb/gadget/android.c，与 ro.serialno 属性无关）。bootloader
+    # 已传 androidboot.serialno=真实序列号 → init 导出 ro.serialno，这里
+    # 同步写入 iSerial，否则 adb 只能用占位序列号（TWRP 下却是真序列号，
+    # 导致 -s 参数不一致）。写 sysfs 后 USB 重新 enable 时枚举生效。
+    write /sys/class/android_usb/android0/iSerial ${ro.serialno}
+    # WiFi 接口名（prima 驱动创建 wlan0）
+    setprop wifi.interface wlan0
+
+on early-boot
+    # ADSP（q6 DSP：音频渲染 + 传感器 SMGR 都依赖）固件加载。官方在
+    # early-boot 写入。注意：ADSP 启动后需通过
+    # QSEE 完成 IRSC（IPC Security Conf）握手；若 irsc_util 未运行，
+    # QMI 客户端会在 wait_for_irsc_completion 永久等待（系统卡死），
+    # 因此 qseecomd/irsc_util 服务必须同时启用。
+    write /sys/kernel/boot_adsp/boot 1
+
+on post-fs-data
+    mkdir /data/misc/wifi 0770 wifi wifi
+    mkdir /data/misc/wifi/sockets 0770 wifi wifi
+    mkdir /data/misc/wifi/wpa_supplicant 0770 wifi wifi
+    mkdir /data/hostapd 0770 system wifi
+    restorecon_recursive /data/misc/wifi
+    # mm-qcamera-daemon 的工作目录 + 华为相机适配数据目录（取自官方
+    # 相机配置：mkdir /data/img; chown system camera）
+    mkdir /data/misc/camera 0770 camera camera
+    mkdir /data/img 0775 system camera
+    # sensor 数据目录（权限由 init 内置命令设置；不再使用官方
+    # init.qcom.sensors.sh，避免 shell/toolbox 域的额外权限与 denied）
+    mkdir /data/misc/sensors 0775 system system
+
+on boot
+    # sensor 持久化目录权限（/persist 已于 on fs 挂载）
+    chmod 0775 /persist/sensors
+    chmod 0664 /persist/sensors/sensors_settings
+    chown system root /persist/sensors/sensors_settings
+    chmod 0775 /data/misc/sensors
+    # WCNSS 集成 BT 走 SMD：bluedroid 见 "smd" 选 MCT HAL（多端口），
+    # libbt-vendor 对 "smd" 回落 BT_SOC_DEFAULT（hci_smd 传输）。
+    # 不设置时 bluedroid 默认 BT_SOC_DEFAULT → H4（单端口，hal_open 失败）。
+    setprop qcom.bluetooth.soc smd
+    # prima（wlan built-in）用户态节点权限
+    chown system system /proc/wifi_built_in/wifi_start
+    chown system system /proc/wifi_built_in/mac_addr_hw
+    chown system system /proc/wifi_built_in/debug_level_hw
+    chown wifi wifi /sys/module/wlan/parameters/fwpath
+    # WCNSS 集成 BT（SMD 传输）：rfkill/电源节点给 bluetooth 用户
+    chown bluetooth bluetooth /sys/module/bluetooth_power/parameters/power
+    chmod 0660 /sys/module/bluetooth_power/parameters/power
+    chown bluetooth net_bt /sys/class/rfkill/rfkill0/state
+    chmod 0660 /sys/class/rfkill/rfkill0/state
+    chown bluetooth net_bt /sys/class/rfkill/rfkill0/type
+    # 传感器：sensors.qcom 必须在 system_server 的 sensorservice 初始化
+    # 之前就绪（否则 Sensor1 wait_for_service 超时后不再重试）。
+    # on boot 早于 nonencrypted（class_start main/zygote）。
+    start sensors
+    # CPU 默认均衡档（interactive）。内核默认是 performance；由 power HAL
+    # （power.agsw09）在 framework 就绪后按用户设置切换档位。
+    # scaling_governor 默认 root:root 0644，chown 给 system 后 power HAL
+    # （system_server 进程）可直接写；SELinux 已允许 system_server 写
+    # sysfs_devices_system_cpu。
+    write /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor interactive
+    write /sys/devices/system/cpu/cpu1/cpufreq/scaling_governor interactive
+    write /sys/devices/system/cpu/cpu2/cpufreq/scaling_governor interactive
+    write /sys/devices/system/cpu/cpu3/cpufreq/scaling_governor interactive
+    chown system system /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor
+    chown system system /sys/devices/system/cpu/cpu1/cpufreq/scaling_governor
+    chown system system /sys/devices/system/cpu/cpu2/cpufreq/scaling_governor
+    chown system system /sys/devices/system/cpu/cpu3/cpufreq/scaling_governor
+    chown system system /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq
+    chown system system /sys/devices/system/cpu/cpu1/cpufreq/scaling_max_freq
+    chown system system /sys/devices/system/cpu/cpu2/cpufreq/scaling_max_freq
+    chown system system /sys/devices/system/cpu/cpu3/cpufreq/scaling_max_freq
+
+# WCNSS 服务（官方 vendor 二进制）：触发 WCNSS 固件下载（/firmware/image/wcnss.*，
+# prima 驱动 built-in 已 probe），完成后创建 wlan0。oneshot，class main 随
+# nonencrypted 的 class_start main 自动执行。
+service wcnss-service /vendor/bin/wcnss_service
+    class main
+    user system
+    group system wifi radio
+    oneshot
+
+# wpa_supplicant：CM 构建未包含 /system/bin/wpa_supplicant，使用官方 vendor 7.0 二进制
+# （wpa_ctrl 命令行/协议与 CM14.1 的 libwifi-hal 兼容）。disabled：由 WifiService
+# 通过 ctl.start 启动（HAL 的 wifi_start_supplicant）。
+service wpa_supplicant /system/bin/wpa_supplicant \
+    -iwlan0 -Dnl80211 -c/data/misc/wifi/wpa_supplicant.conf \
+    -I/system/etc/wifi/wpa_supplicant_overlay.conf \
+    -O/data/misc/wifi/sockets \
+    -e/data/misc/wifi/entropy.bin -g@android:wpa_wlan0
+    class main
+    socket wpa_wlan0 dgram 660 wifi wifi
+    # 不指定 seclabel：QCOM sepolicy 由 /system/bin 路径的
+    # wpa_supplicant_exec 标签 auto_trans 到 wpa 域。
+    # disabled：由 WifiService 通过 ctl.start 启动。
+    disabled
+    oneshot
+
+# QSEE（TrustZone 安全执行环境）守护进程：官方 vendor 分区提供
+# /vendor/bin/qseecomd（64 位，依赖 /vendor/lib64/libQSEEComAPI.so、
+# libdrmfs.so）。ADSP 的 IRSC（IPC Security Conf）握手经 QSEE 完成；
+# 之前未启动它时，ADSP 加载后 IRSC 永不完成，sensors.qcom/system_server
+# 全部卡 D 状态。不指定 seclabel：QCOM sepolicy 按 qseecomd_exec 标签
+# auto_trans 到 tee 域。
+service qseecomd /vendor/bin/qseecomd
+    class core
+    user root
+    group root
+
+# IRSC 安全规则配置工具：读取 /vendor/etc/sec_config 向 QSEE 配置 IPC
+# Router 安全规则。必须在 qseecomd 就绪后执行（oneshot，property 触发）。
+service irsc_util /vendor/bin/irsc_util "/vendor/etc/sec_config"
+    class core
+    user root
+    disabled
+    oneshot
+
+on property:init.svc.qseecomd=running
+    start irsc_util
+
+# ADSP RPC 守护进程（fastrpc 用户态服务）：传感器 SMGR 等通过 adsprpc
+# 访问 ADSP（官方配置，user media）。
+service adsprpcd /vendor/bin/adsprpcd
+    class main
+    user media
+    group media
+
+# 传感器：sensors.qcom 通过 Sensor1/QMI 与 SLPI 通信，官方
+# sensors.msm8937.so（vendor HAL）使用。服务 disabled，由 on boot 的
+# 内置命令 start sensors 启动（无需官方 init.qcom.sensors.sh/shell 域）。
+
+service sensors /vendor/bin/sensors.qcom
+    class core
+    user root
+    group root
+    disabled
+
+# zram swap（512MB lz4）：脚本写入 comp_algorithm/disksize 后 mkswap+swapon。
+# 不使用 fs_mgr 的 swapon_all：其 mkswap 子进程运行在 init 域，AOSP
+# neverallow 禁止 init execute_no_trans，故使用独立 zramd 域执行。
+service zram-setup /system/bin/sh /system/etc/zram.sh
+    class core
+    user root
+    group root
+    seclabel u:r:zramd:s0
+    oneshot
+
+# mm-qcamera-daemon：QCamera HAL（camera.msm8937.so）的 MCT 服务端，
+# 未运行时 getNumberOfCameras 返回 0（HAL 能加载但无相机）。
+# 路径使用 /vendor/bin（官方文件带 mm-qcamerad_exec 标签），以便按 QCOM
+# sepolicy 进入 mm-qcamerad 域；拷贝到 /system/bin 会得到 system_file
+# 标签并留在 init 域（servicemanager/GA binder 等 denied）。
+# 组必须与官方配置一致（camera system inet input graphics dsm）：
+# 缺 graphics/dsm 组时相机 HAL 打开/参数初始化会因 buffer（ION/kgsl）访问
+# 失败而 SIGSEGV（QCameraParameters::initDefaultParameters）。
+service qcamerasvr /vendor/bin/mm-qcamera-daemon
+    class late_start
+    user camera
+    # 官方华为 init（7.0 ramdisk 移植）对无 seclabel 的 service 不会按
+    # exec_type 自动 transition（实测 exec 时得到 execute_no_trans，
+    # 进程留在 init 域），必须显式指定。QCOM sepolicy 的 mm-qcamerad 域
+    # 已提供 binder_use / binder_call(system_server) / cameraserver socket
+    # 等规则，当前为严格 enforcing。
+    seclabel u:r:mm-qcamerad:s0
+    # 注意：不能带 dsm 组。官方 init.target.rc 是
+    #   group camera system inet input graphics dsm
+    # 但 dsm 是华为自定义组，CM 的 AID 表（android_filesystem_config.h）
+    # 中没有该名字，init 的 decode_uid() 对未知组名返回 -1(0xFFFFFFFF)，
+    # setgroups 整体返回 EINVAL → 进程一个附加组都拿不到（实测
+    # /proc/<pid>/status 的 Groups 为空），daemon 因此无法打开
+    # /dev/graphics/fb0（root:graphics 0660、gid 1003），mct 报
+    # "Error Opening display fd: Permission denied"，能力集的
+    # dimension/FPS 表为空，最终 HAL QCameraParameters::
+    # initDefaultParameters() 解引用野指针崩溃（SIGSEGV @ 0xf5400000）。
+    # 去掉 dsm 后 camera/system/inet/input/graphics 均可正常解析。
+    group camera system inet input graphics
+
+# prima built-in：内核 init 只创建 /proc/wifi_built_in/wifi_start 节点，
+# 真正的 wlan 驱动初始化（hdd_driver_init → 创建 wlan0）要用户态写
+# "start" 到该节点触发（CMD_START_DRIVER_HW，hdd_driver_init 会等 NV
+# 下载完成最多 6s）。注意写 "1" 是非法命令（wrong command）。
+# 官方 7.0 由 WiFi HAL 在 WifiService 启动后写入；CM 首次开机 system_server
+# 未就绪时没人写，WCNSS 固件等 host 驱动 watchdog 超时（约 40s 后），
+# 继而 subsystem_restart 重启 WCNSS（restart_level 已在 on init 降为 RELATED）。
+# wcnss-service 会一直驻留（WCNSS 崩溃/重启后重触发固件下载），不能等它
+# stopped；这里并行启动，写失败（WCNSS 未就绪）每 2s 重试直到成功。
+# 注意：init 会展开命令里的 $var（deprecated property 语法），循环里不能带 $。
+service wifi-start /sbin/busybox sh -c "while ! echo start > /proc/wifi_built_in/wifi_start; do sleep 2; done"
+    class main
+    user root
+    group root
+    seclabel u:r:wifistart:s0
+    oneshot
+
+# WCNSS 集成 BT 的 SMD 传输配置见上；WiFi 由 WifiService 根据已保存的
+# Settings.Global.WIFI_ON 自动恢复（不再使用 svc/app_process 兜底服务，
+# shell 域写 dalvik-cache 被 AOSP neverallow 禁止）。
+
+# WCNSS 集成 BT（SMD：/dev/smd3 CMD、/dev/smd2 ACL）。libbt-vendor 在
+# 蓝牙打开时 setprop bluetooth.hciattach true，触发 hciattach 服务执行官方
+# vendor 的 init.qcom.bt.sh（hci_qcomm_init 下载/初始化 BT core，SMD 分支
+# 只置 bluetooth.status on）。config_bt_addr 由 btnvtool 写 BT MAC。
+service config_bt_addr /vendor/bin/btnvtool -O
+    class core
+    user bluetooth
+    group bluetooth radio
+    # 不指定 seclabel：QCOM bluetooth.te 有
+    # domain_auto_trans(init, btnvtool_exec, bluetooth)。
+    oneshot
+
+service config_bluetooth /system/bin/sh /vendor/etc/init.qcom.bt.sh onboot
+    class core
+    user root
+    # QCOM bluetooth_loader 域专为 init.qcom.bt.sh 设计（含 shell_exec
+    # entrypoint、hci_qcomm_init auto_trans、/persist 与 smd 权限）。
+    seclabel u:r:bluetooth_loader:s0
+    oneshot
+
+service hciattach /system/bin/sh /vendor/etc/init.qcom.bt.sh
+    class late_start
+    user bluetooth
+    group bluetooth net_bt_admin system
+    seclabel u:r:bluetooth_loader:s0
+    disabled
+    oneshot
+
+on property:bluetooth.hciattach=true
+    start hciattach
+
+on property:bluetooth.hciattach=false
+    setprop bluetooth.status off
+
+# 华为 BFM（Boot Fail Management）：向 hw_bfm 报告 boot 阶段。不报告时内核
+# boot 定时器超时，bootloader 判定启动失败并重启回落 recovery（实测约 70-90s）。
+# 协议：bfm_ctl 接受 "0xCMD 0xVALUE"；CMD 1 = 设置 boot stage，
+# STAGE_BOOT_SUCCESS = 0x7FFFFFFF（停止定时器）。
+# init 的 write 只发送第一个参数，必须用 shell echo 一次写入完整字符串。
+service bfm-boot-success /sbin/busybox sh -c "echo '0x00000001 0x7FFFFFFF' > /sys/class/misc/hw_bfm/bfm_ctl"
+    class core
+    user root
+    group root
+    seclabel u:r:hwbfm:s0
+    oneshot
+
+# CM_AGS_W09: SDM (libsdmcore) 通过该节点设置面板空闲超时（每次空闲状态
+# 切换都会调用）。内核默认 root:root 0644，SurfaceFlinger(system) 打开
+# 失败，SDM 向 logcat 刷 "HWPrimary::SetIdleTimeoutMs: ... node Permission
+# denied"。ueventd.qcom.rc 已为节点设 0660 system:system；此处保留幂等
+# chown/chmod 作为兜底。
+on boot
+    chown system system /sys/devices/virtual/graphics/fb0/idle_time
+    chmod 0660 /sys/devices/virtual/graphics/fb0/idle_time
