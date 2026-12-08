@@ -1,0 +1,29 @@
+# Android fstab file.
+# The filesystem that contains the filesystem checker binary (typically /system) cannot
+# specify MF_CHECK, and must come before any filesystems that do specify MF_CHECK
+
+# 分区检查：userdata/persist 带 check，由 init 在挂载前调用 e2fsck
+# （Android 7.1 已内置 e2fsck；persist 的 fsck 访问已由设备 sepolicy 放行）。
+
+# CM_AGS_W09: 官方 7.0 fstab 使用 QCOM 定制的 "continue" 标志，AOSP 7.1 的
+# fs_mgr 不识别（只认 nofail），导致 patch/cache 挂载失败时 mount_all 返回 -1，
+# init 不触发 nonencrypted -> main class（zygote/system_server）永不启动。
+# 统一改回 AOSP 的 nofail（语义同官方 continue：失败则忽略继续）。
+#<src>                                                <mnt_point>  <type>  <mnt_flags and options>                     <fs_mgr_flags>
+/dev/block/bootdevice/by-name/log        /log         vfat    nosuid,nodev,uid=1000,gid=1007,fmask=0007,dmask=0007         wait,nofail
+/dev/block/bootdevice/by-name/system         /system      ext4    ro,barrier=1,discard                                wait,nofail
+/dev/block/bootdevice/by-name/vendor         /vendor      ext4    ro,barrier=1                               wait,nofail
+/dev/block/bootdevice/by-name/product        /product     ext4    ro,barrier=1                               wait,nofail
+/dev/block/bootdevice/by-name/version        /version     ext4    ro,barrier=1                               wait,nofail
+/dev/block/bootdevice/by-name/userdata       /data        f2fs    nosuid,nodev,noatime,discard,inline_data,inline_xattr     wait,check
+/dev/block/bootdevice/by-name/cust           /cust        ext4    ro,nosuid,nodev,barrier=1,noauto_da_alloc                              wait,nofail
+/dev/block/bootdevice/by-name/patch         /patch_hw     ext4    ro                                         wait,nofail
+/dev/block/bootdevice/by-name/cache      /cache      ext4    nosuid,nodev,barrier=1                              wait,nofail
+/dev/block/bootdevice/by-name/persist    /persist    ext4    nosuid,nodev,barrier=1                              wait,check,nofail
+/devices/soc/7864900.sdhci/mmc_host*        /storage/sdcard1   vfat    nosuid,nodev         wait,voldmanaged=sdcard1:auto,noemulatedsd
+/dev/block/bootdevice/by-name/config         /frp  emmc    defaults                                            defaults
+/devices/soc/78db000.usb/msm_hsusb_host*     /storage/usbotg    vfat    nosuid,nodev         wait,voldmanaged=usbotg:auto
+# OTA 打包（releasetools CheckSize）需要 /boot、/recovery 条目读取分区上限
+/dev/block/bootdevice/by-name/boot                           /boot              emmc    defaults             defaults
+/dev/block/bootdevice/by-name/recovery                       /recovery          emmc    defaults             defaults
+/dev/block/bootdevice/by-name/misc                             /misc              emmc    defaults             defaults

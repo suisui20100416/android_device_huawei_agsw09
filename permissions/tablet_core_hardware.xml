@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AGS-W09 tablet core hardware features
+     以 AOSP tablet_core_hardware.xml 为基础，按本机实际硬件裁剪：
+     - 保留：音频输出/麦克风、触摸屏（多点/5 指）、加速度计、计步器、
+       网络定位、屏幕方向、基础系统服务；
+     - 去掉：compass（无磁力计）、light/proximity（sensorservice 实际
+       列表无对应 sensor）、telephony/GSM（WiFi-only）、GPS（无
+       /dev/gnss 节点，WiFi 版无 GNSS）、camera.flash（无闪光灯）、
+       fingerprint（无指纹）、vulkan/opengles.aep（Adreno 306 不支持）、
+       connectionservice（无通话）、vr.mode（低端平板）。
+     相机 autofocus/stepcounter/wifi.direct/midi 由单 feature XML 补充。 -->
+<permissions>
+    <feature name="android.hardware.audio.output" />
+    <feature name="android.hardware.location" />
+    <feature name="android.hardware.location.network" />
+    <feature name="android.hardware.sensor.accelerometer" />
+    <feature name="android.hardware.bluetooth" />
+    <feature name="android.hardware.touchscreen" />
+    <feature name="android.hardware.touchscreen.multitouch" />
+    <feature name="android.hardware.touchscreen.multitouch.distinct" />
+    <feature name="android.hardware.touchscreen.multitouch.jazzhand" />
+    <feature name="android.hardware.microphone" />
+    <feature name="android.hardware.screen.portrait" />
+    <feature name="android.hardware.screen.landscape" />
+
+    <!-- basic system services -->
+    <feature name="android.software.app_widgets" />
+    <feature name="android.software.voice_recognizers" />
+    <feature name="android.software.backup" />
+    <feature name="android.software.home_screen" />
+    <feature name="android.software.input_methods" />
+    <feature name="android.software.print" />
+    <feature name="android.software.device_admin" />
+    <feature name="android.software.managed_users" />
+</permissions>

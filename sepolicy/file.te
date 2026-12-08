@@ -1,0 +1,7 @@
+# AGS-W09 device policy types
+
+# 华为 hwlog 异常节点 /dev/hwlog_exception（内核 kworker 写入）
+type hwlog_device, dev_type;
+
+# 注：persist_block_device 类型由 vendor/cm/sepolicy/qcom/device.te 定义，
+# 设备侧只补充 file_contexts 标签（QCOM file_contexts 未覆盖 persist 分区）。

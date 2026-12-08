@@ -1,0 +1,4 @@
+# TWRP recovery 设备特定 init（被 TWRP 的 init.rc 通过
+# import /init.recovery.${ro.hardware}.rc 加载，ro.hardware=qcom）。
+# TWRP 以 root 运行，本设备暂无 recovery 专用节点/服务需要配置。
+# 保留此文件避免 import 报错；后续如需 recovery 专用配置在此添加。

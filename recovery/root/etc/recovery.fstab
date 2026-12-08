@@ -1,0 +1,24 @@
+# TWRP recovery fstab（格式：挂载点 文件系统 块设备 [flags]）
+# 注意：TWRP 3.1.1 要求第一列为挂载点；Android 的 fs_mgr 格式 fstab.qcom
+# （第一列为块设备）不能直接给 TWRP 用。
+# 分区名来自 /dev/block/bootdevice/by-name（华为 GPT）。
+
+/boot       emmc    /dev/block/bootdevice/by-name/boot
+/recovery   emmc    /dev/block/bootdevice/by-name/recovery      flags=backup
+/misc       emmc    /dev/block/bootdevice/by-name/misc          flags=backup
+# flashimg：允许在 Install → Install Image 中选择这些分区刷写镜像；
+# backup：出现在 Backup 页的分区勾选列表（全分区备份）
+# 注：cache/data 不参与刷镜像（用户要求），vendor 支持 Wipe
+/system     ext4    /dev/block/bootdevice/by-name/system      flags=flashimg;backup
+/vendor     ext4    /dev/block/bootdevice/by-name/vendor      flags=flashimg;backup;wipeingui
+/product    ext4    /dev/block/bootdevice/by-name/product     flags=flashimg;backup
+/cust       ext4    /dev/block/bootdevice/by-name/cust        flags=flashimg;backup
+/cache      ext4    /dev/block/bootdevice/by-name/cache       flags=backup
+# 华为 persist 是私有原始数据区（非 ext4），按 emmc 原始分区处理：
+# 可备份/刷写镜像，但不能按文件系统挂载
+/persist    emmc    /dev/block/bootdevice/by-name/persist     flags=flashimg;backup
+/data       f2fs    /dev/block/bootdevice/by-name/userdata    flags=backup
+
+# 外置存储（不存在时 TWRP 显示为未挂载）
+/external_sd vfat   /dev/block/mmcblk1p1  flags=display="MicroSD";storage;wipeingui;removable
+/usb_otg     vfat   /dev/block/sda1       flags=display="USB OTG";storage;wipeingui;removable

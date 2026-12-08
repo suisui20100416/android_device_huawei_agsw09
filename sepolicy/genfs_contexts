@@ -1,0 +1,3 @@
+# AGS-W09 genfs contexts
+# 说明：fb0 idle_time 已由 device/qcom/sepolicy/common/file_contexts 标为
+# sysfs_graphics（surfaceflinger 有写权限），此处不需要自定义规则。

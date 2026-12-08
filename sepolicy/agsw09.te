@@ -1,0 +1,95 @@
+# AGS-W09 device sepolicy
+#
+# vendor 服务均由 QCOM sepolicy 的 domain_auto_trans 进入各自域：
+#   qseecomd → tee、sensors.qcom → sensors、wcnss_service → wcnss_service、
+#   adsprpcd → adsprpcd、mm-qcamera-daemon → mm-qcamerad（显式 seclabel）、
+#   btnvtool → bluetooth、wpa_supplicant → wpa。
+# 因此这里不再需要早期 permissive 阶段为「服务跑在 init 域」添加的
+# /dev 节点、binder、socket 规则；init 域只保留挂载固件分区所需权限。
+
+# ---- 固件分区（/firmware vfat，init 负责挂载） ----
+allow init vfat:dir r_dir_perms;
+allow init vfat:file r_file_perms;
+
+# ---- 内核线程（华为 hwlog / hwboot 驱动） ----
+allow kernel vfat:dir r_dir_perms;
+allow kernel vfat:file r_file_perms;
+allow kernel hwlog_device:chr_file rw_file_perms;
+allow kernel time_data_file:dir search;
+
+# ---- ueventd 扫描/读取固件分区 ----
+allow ueventd vfat:dir search;
+allow ueventd vfat:file r_file_perms;
+
+# ---- QSEE/TEE、蓝牙脚本、WLAN 诊断 ----
+allow tee vfat:dir search;
+allow bluetooth_loader bluetooth_data_file:dir search;
+allow wpa diag_device:chr_file rw_file_perms;
+
+# ---- 相机 HAL 读 /proc/meminfo ----
+allow cameraserver proc_meminfo:file r_file_perms;
+
+# ---- SystemUI 读取蓝牙数据目录（蓝牙状态显示） ----
+allow platform_app bluetooth_data_file:dir getattr;
+
+# ---- zygote preload（ART JIT / 服务查找 / ashmem 可执行内存） ----
+# enforcing 下 zygote 在 preload framework 时 mmap PROT_EXEC（JIT/ashmem）
+# 并调用 servicemanager；本树 system/sepolicy/zygote.te 未包含这些规则。
+allow zygote self:process execmem;
+allow zygote ashmem_device:chr_file execute;
+allow zygote zygote_tmpfs:file execute;
+allow zygote servicemanager:binder call;
+allow servicemanager zygote:dir search;
+allow servicemanager zygote:file r_file_perms;
+allow servicemanager zygote:process getattr;
+
+# ---- 实机遗留 denied（2026-12-06 取证） ----
+# /persist 在 fstab.qcom 带 check，init 启动时执行 e2fsck；persist 块设备
+# 在 QCOM file_contexts 中未定义专用类型（domain.te neverallow 禁止 fsck
+# 访问通用 block_device），因此在 file.te/file_contexts 中定义
+# persist_block_device 并在此放行 e2fsck。
+allow fsck persist_block_device:blk_file rw_file_perms;
+# adb shell 下的 getprop 读取 ro.adb.secure（CM vendorsepolicy 将该属性
+# 限制为 adbd/system_app/system_server）。
+allow shell adbsecure_prop:file r_file_perms;
+# 特权应用备份组件只读取 /cache/backup 目录属性（AOSP 仅允许 system_server）。
+allow priv_app cache_private_backup_file:dir getattr;
+
+# ---- hwbfm：华为 BFM boot 成功上报（busybox echo 写 bfm_ctl） ----
+type hwbfm, domain;
+allow hwbfm rootfs:file r_file_perms;
+allow hwbfm rootfs:file { entrypoint execute execute_no_trans };
+allow hwbfm proc:file r_file_perms;
+allow hwbfm sysfs:file rw_file_perms;
+allow init hwbfm:process { transition rlimitinh siginh };
+allow init hwbfm:process setexec;
+
+# ---- wifistart：写 /proc/wifi_built_in/wifi_start 触发 WCNSS 驱动 ----
+type wifistart, domain;
+allow wifistart rootfs:file r_file_perms;
+allow wifistart rootfs:file { entrypoint execute execute_no_trans };
+allow wifistart proc:file rw_file_perms;
+allow wifistart self:capability dac_override;
+allow wifistart persist_file:dir search;
+allow wifistart vfat:dir search;
+allow init wifistart:process { transition rlimitinh siginh };
+allow init wifistart:process setexec;
+
+# ---- zram-setup：512MB lz4 zram swap（/system/etc/zram.sh） ----
+# init 以 /system/bin/sh 启动脚本并切换到 zramd 域；脚本写 zram sysfs
+# （comp_algorithm/disksize），再执行 toybox 的 mkswap/swapon。
+type zramd, domain;
+allow init shell_exec:file execute;
+allow zramd shell_exec:file { entrypoint r_file_perms };
+allow zramd system_file:file r_file_perms;
+allow zramd sysfs:dir search;
+allow zramd sysfs_zram:dir r_dir_perms;
+allow zramd sysfs_zram:file rw_file_perms;
+# vold 在启动时把 zram 设备标为 swap_block_device（不是 file_contexts
+# 的 ram_device），mkswap/swapon 需要读写该类型
+allow zramd swap_block_device:blk_file rw_file_perms;
+allow zramd ram_device:blk_file rw_file_perms;
+allow zramd toolbox_exec:file { rx_file_perms execute_no_trans };
+allow zramd self:capability sys_admin;
+allow init zramd:process { transition rlimitinh siginh };
+allow init zramd:process setexec;
