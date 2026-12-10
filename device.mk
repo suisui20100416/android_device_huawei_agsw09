@@ -177,13 +177,20 @@ PRODUCT_PROPERTY_OVERRIDES += \
     ro.opengles.version=196610
 
 # Dalvik
+# pm.dexopt.install：CM/AOSP 默认 interpret-only（安装时只生成解释执行的
+# odex，不做机器码编译），本机 4×A53 上第三方应用冷启动/运行都明显偏慢
+# （38MB 的 MT 管理器冷启动 1.6s+）。改为 speed，安装时全量 AOT 编译；
+# 代价是安装耗时与 /data 占用略增（3GB/32GB 足够）。注意本属性写在
+# PRODUCT_PROPERTY_OVERRIDES，其在 build.prop 中后于 core_minimal.mk 的
+# PRODUCT_DEFAULT_PROPERTY_OVERRIDES 写入，可覆盖默认的 interpret-only。
 PRODUCT_PROPERTY_OVERRIDES += \
     dalvik.vm.heapstartsize=16m \
     dalvik.vm.heapgrowthlimit=192m \
     dalvik.vm.heapsize=512m \
     dalvik.vm.heaptargetutilization=0.75 \
     dalvik.vm.heapminfree=4m \
-    dalvik.vm.heapmaxfree=8m
+    dalvik.vm.heapmaxfree=8m \
+    pm.dexopt.install=speed
 
 # 存储：CM14.1 的 vold 默认走 FUSE（/system/bin/sdcard + /dev/fuse），在本
 # 内核上 FUSE 挂载失败（sdcard 退出成僵尸、vold 无限打印 "Waiting for FUSE
