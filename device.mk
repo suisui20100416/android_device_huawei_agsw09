@@ -140,8 +140,14 @@ PRODUCT_COPY_FILES += \
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/rootdir/zram.sh:system/etc/zram.sh
 
-# USB: 华为默认 persist.sys.usb.config=none，会导致 adbd 不启动
-PRODUCT_DEFAULT_PROPERTY_OVERRIDES += persist.sys.usb.config=adb
+# USB 默认功能：正式版（user）默认 MTP（「传输文件」），不启用 ADB；
+# 用户可在开发者选项里打开 USB 调试。userdebug/eng 由构建系统
+# （post_process_props.py）依据 default.prop 的 ro.adb.secure=0 自动追加
+# adb。不要无条件写成 adb：否则正式版默认开启 adb（连电脑弹调试授权），
+# 且 MTP 无法作为默认 USB 功能。
+ifeq ($(TARGET_BUILD_VARIANT),user)
+PRODUCT_DEFAULT_PROPERTY_OVERRIDES += persist.sys.usb.config=mtp
+endif
 
 # WiFi：CM 构建不提供 /system/bin/wpa_supplicant（qcwcn HAL 通过 ctl.start
 # 启动该路径），使用官方 vendor 7.0 二进制拷贝到 /system/bin（CM

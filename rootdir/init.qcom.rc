@@ -59,8 +59,12 @@ on fs
     mkdir /dev/usb-ffs/adb 0770 shell shell
     mount functionfs adb /dev/usb-ffs/adb uid=2000,gid=2000
     write /sys/class/android_usb/android0/f_ffs/aliases adb
-    write /sys/class/android_usb/android0/iManufacturer ${ro.product.manufacturer}
-    write /sys/class/android_usb/android0/iProduct ${ro.product.model}
+    # USB 描述符厂商/型号必须硬编码：这些写入在 on fs 阶段执行，此时
+    # /system/build.prop 尚未加载，${ro.product.manufacturer}/model 为空，
+    # 写入空值无效，内核保留默认 iProduct="Android"，导致 MTP 主机侧
+    # 只显示 "Android" 而不是机型名。
+    write /sys/class/android_usb/android0/iManufacturer Huawei
+    write /sys/class/android_usb/android0/iProduct AGS-W09
     # USB 序列号：adb devices 显示的序列号来自 USB iSerial 描述符，而
     # 内核 android_usb 的 serial_string 默认是占位值 "0123456789ABCDEF"
     # （drivers/usb/gadget/android.c，与 ro.serialno 属性无关）。bootloader
@@ -315,3 +319,52 @@ service bfm-boot-success /sbin/busybox sh -c "echo '0x00000001 0x7FFFFFFF' > /sy
 on boot
     chown system system /sys/devices/virtual/graphics/fb0/idle_time
     chmod 0660 /sys/devices/virtual/graphics/fb0/idle_time
+    # 指示灯（gpio-leds 双色红/绿）：内核节点默认 root:root 0644，
+    # system_server 无 DAC_OVERRIDE 无法写。放开给 system，framework 的
+    # LightsService 直接写 brightness 控制电池灯/通知灯（vendor lights HAL
+    # 的 QMI 路径在无 modem 的 Wi-Fi 机型上不可用且会阻塞 4.5 秒）。
+    chown system system /sys/class/leds/red/brightness
+    chmod 0660 /sys/class/leds/red/brightness
+    chown system system /sys/class/leds/green/brightness
+    chmod 0660 /sys/class/leds/green/brightness
+
+# USB MTP/PTP 组合（legacy android_usb gadget，configfs=0）。
+# CM14.1 的 init.usb.rc 只提供 none/adb/accessory/audio_source 的
+# configfs=0 触发器，MTP/PTP 只有 configfs=1 版本（本机内核走 legacy
+# android_usb，sys.usb.configfs=0）。缺少以下触发器时，UsbDeviceManager
+# 切换「传输文件」写入 sys.usb.config 后没有动作更新 sys.usb.state，
+# waitForState 1 秒超时后回退旧配置：表现为通知栏自动跳回「仅充电」、
+# 电脑看不到 MTP 设备。idProduct 使用 AOSP 标准值。
+on property:sys.usb.config=mtp && property:sys.usb.configfs=0
+    write /sys/class/android_usb/android0/enable 0
+    write /sys/class/android_usb/android0/idVendor 18d1
+    write /sys/class/android_usb/android0/idProduct 4ee2
+    write /sys/class/android_usb/android0/functions ${sys.usb.config}
+    write /sys/class/android_usb/android0/enable 1
+    setprop sys.usb.state ${sys.usb.config}
+
+on property:sys.usb.config=mtp,adb && property:sys.usb.configfs=0
+    write /sys/class/android_usb/android0/enable 0
+    write /sys/class/android_usb/android0/idVendor 18d1
+    write /sys/class/android_usb/android0/idProduct 4ee1
+    write /sys/class/android_usb/android0/functions ${sys.usb.config}
+    write /sys/class/android_usb/android0/enable 1
+    start adbd
+    setprop sys.usb.state ${sys.usb.config}
+
+on property:sys.usb.config=ptp && property:sys.usb.configfs=0
+    write /sys/class/android_usb/android0/enable 0
+    write /sys/class/android_usb/android0/idVendor 18d1
+    write /sys/class/android_usb/android0/idProduct 4ee5
+    write /sys/class/android_usb/android0/functions ${sys.usb.config}
+    write /sys/class/android_usb/android0/enable 1
+    setprop sys.usb.state ${sys.usb.config}
+
+on property:sys.usb.config=ptp,adb && property:sys.usb.configfs=0
+    write /sys/class/android_usb/android0/enable 0
+    write /sys/class/android_usb/android0/idVendor 18d1
+    write /sys/class/android_usb/android0/idProduct 4ee6
+    write /sys/class/android_usb/android0/functions ${sys.usb.config}
+    write /sys/class/android_usb/android0/enable 1
+    start adbd
+    setprop sys.usb.state ${sys.usb.config}

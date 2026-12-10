@@ -17,6 +17,19 @@ allow kernel vfat:file r_file_perms;
 allow kernel hwlog_device:chr_file rw_file_perms;
 allow kernel time_data_file:dir search;
 
+# ---- 华为 3.18 sdcardfs 的包列表线程（pkgld） ----
+# sdcardfs 每个挂载点创建一个名为 pkgld 的内核线程，以 kernel 域
+# inotify 监视并读取 /data/system/packages.list（system_data_file）。
+# system/sepolicy/kernel.te 是 AOSP FUSE sdcard 版本的策略，没有
+# 为内核 sdcardfs 放行：pkgld 打开文件时 dac_override/dac_read_search
+# 被 capability 检查拒绝，线程每 2 秒重试一次，长期处于 D 状态，
+# 负载（loadavg）被抬高到 9 左右，且 sdcardfs 的包可见性检查拿不到
+# 列表，访问 /storage/emulated 的进程（MediaProvider/MTP 等）在
+# USB 插拔等触发大量存储访问时卡顿数秒。
+allow kernel self:capability { dac_override dac_read_search };
+allow kernel system_data_file:dir search;
+allow kernel system_data_file:file r_file_perms;
+
 # ---- ueventd 扫描/读取固件分区 ----
 allow ueventd vfat:dir search;
 allow ueventd vfat:file r_file_perms;
