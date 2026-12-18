@@ -96,6 +96,15 @@ on post-fs-data
     # sensor 数据目录（权限由 init 内置命令设置；不再使用官方
     # init.qcom.sensors.sh，避免 shell/toolbox 域的额外权限与 denied）
     mkdir /data/misc/sensors 0775 system system
+    # 定位（LOWI）工作目录：/vendor/bin/loc_launcher（location 域）作为
+    # LOCATION-MQ 服务端在此创建 location-mq-s 套接字，并按 izat.conf 启动
+    # /system/bin/lowi-server。目录缺失时 system_server 内的 LOWI 客户端
+    # （WifiHAL getLowiCallbackTable）连接失败，lowi 失败的客户端销毁路径
+    # 存在线程 UAF，高负载下会 SIGSEGV 拖垮 system_server（软重启）。
+    # 目录标签由 QCOM file_contexts 定义为 location_data_file（restorecon 生效）。
+    mkdir /data/misc/location 0770 system gps
+    mkdir /data/misc/location/mq 0770 system gps
+    restorecon_recursive /data/misc/location
 
 on boot
     # sensor 持久化目录权限（/persist 已于 on fs 挂载）
@@ -243,6 +252,23 @@ service qcamerasvr /vendor/bin/mm-qcamera-daemon
     # initDefaultParameters() 解引用野指针崩溃（SIGSEGV @ 0xf5400000）。
     # 去掉 dsm 后 camera/system/inet/input/graphics 均可正常解析。
     group camera system inet input graphics
+
+# 定位服务启动器（官方 vendor 分区 /vendor/bin/loc_launcher）：读取
+# /system/etc/izat.conf，创建 LOCATION-MQ 服务端套接字
+# /data/misc/location/mq/location-mq-s，并 fork/exec 其中启用的定位守护进程。
+# izat.conf 里 lowi-server 的路径是 /system/bin/lowi-server（官方系统路径，
+# 与 QCOM file_contexts 的 location_exec 标签一致）；vendor 树已从官方
+# /vendor/bin/lowi-server 提取并安装到 /system/bin。
+# 进程以 root 启动以走通其 PR_SET_KEEPCAPS → setuid(gps 1021) → capset 降权
+# 逻辑（与官方 init.qcom.rc 一致），init 的 group 设为主 gid=gps，降权后
+# （uid/gid 均为 gps）可写 0770 system:gps 的 /data/misc/location 目录。
+# /vendor/bin 下的文件被标为 system_file，不会触发 QCOM 的
+# init_daemon_domain(location) 自动过渡，必须显式指定 location 域。
+service loc_launcher /vendor/bin/loc_launcher
+    class late_start
+    user root
+    group gps
+    seclabel u:r:location:s0
 
 # prima built-in：内核 init 只创建 /proc/wifi_built_in/wifi_start 节点，
 # 真正的 wlan 驱动初始化（hdd_driver_init → 创建 wlan0）要用户态写
